@@ -1,63 +1,66 @@
-import { APP_BASE_HREF } from '@angular/common';
-import { CommonEngine } from '@angular/ssr/node';
+import {
+	AngularNodeAppEngine,
+	createNodeRequestHandler,
+	isMainModule,
+	writeResponseToNodeResponse,
+} from '@angular/ssr/node';
 import express from 'express';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
-import bootstrap from './src/main.server';
 
-// The Express app is exported so that it can be used by serverless Functions.
-export function app(): express.Express {
-	const server = express();
-	const serverDistFolder = dirname(fileURLToPath(import.meta.url));
-	const browserDistFolder = resolve(serverDistFolder, '../browser');
-	const indexHtml = join(serverDistFolder, 'index.server.html');
+const serverDistFolder = dirname(fileURLToPath(import.meta.url));
+const browserDistFolder = resolve(serverDistFolder, '../browser');
 
-	const commonEngine = new CommonEngine();
+const allowedHosts = [
+	'localhost',
+	'127.0.0.1',
+	'*.run.app',
+	'wfcchoops.com',
+	'*.wfcchoops.com',
+	'wfcchoops.org',
+	'*.wfcchoops.org',
+	'wfcchoops-f84d0.web.app',
+	'wfcchoops-f84d0.firebaseapp.com',
+	...(process.env['NG_ALLOWED_HOSTS']
+		? process.env['NG_ALLOWED_HOSTS']
+				.split(',')
+				.map((host) => host.trim())
+				.filter(Boolean)
+		: []),
+];
 
-	server.set('view engine', 'html');
-	server.set('views', browserDistFolder);
+const server = express();
+const angularApp = new AngularNodeAppEngine({ allowedHosts });
 
-	// Example Express Rest API endpoints
-	// server.get('/api/**', (req, res) => { });
-	// Serve static files from /browser
-	server.get(
-		'*.*',
-		express.static(browserDistFolder, {
-			maxAge: '1y',
-		}),
-	);
+// Serve static files from /browser
+server.use(
+	express.static(browserDistFolder, {
+		maxAge: '1y',
+		index: false,
+		redirect: false,
+	}),
+);
 
-	// All regular routes use the Angular engine
-	server.get('*', (req, res, next) => {
-		const { protocol, originalUrl, baseUrl, headers } = req;
+// Handle all other requests by rendering the Angular application
+server.use((req, res, next) => {
+	angularApp
+		.handle(req)
+		.then((response) =>
+			response ? writeResponseToNodeResponse(response, res) : next(),
+		)
+		.catch(next);
+});
 
-		commonEngine
-			.render({
-				bootstrap,
-				documentFilePath: indexHtml,
-				url: `${protocol}://${headers.host}${originalUrl}`,
-				publicPath: browserDistFolder,
-				providers: [
-					{ provide: APP_BASE_HREF, useValue: baseUrl },
-					{ provide: 'REQUEST', useValue: req },
-					{ provide: 'RESPONSE', useValue: res },
-				],
-			})
-			.then((html) => res.send(html))
-			.catch((err) => next(err));
-	});
-
-	return server;
-}
-
-function run(): void {
-	const port = process.env['PORT'] || 3000;
-
-	// Start up the Node server
-	const server = app();
-	server.listen(Number(port), '0.0.0.0', () => {
+if (isMainModule(import.meta.url)) {
+	const port = Number(process.env['PORT'] || 3000);
+	server.listen(port, '0.0.0.0', (error) => {
+		if (error) {
+			throw error;
+		}
 		console.log(`Node Express server listening on http://localhost:${port}`);
 	});
 }
 
-run();
+export const reqHandler = createNodeRequestHandler(server);
+export { server as app };
+
